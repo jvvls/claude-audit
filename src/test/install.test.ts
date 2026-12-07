@@ -2,7 +2,7 @@
 // Rodam em Linux, macOS e Windows no CI.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -40,7 +40,7 @@ test("instala, é idempotente e preserva o que é do usuário", () => {
   cli(dir);
   for (const f of ["rules/como-trabalhar.md", "rules/auditoria.md", "rules/licoes.md", "templates/session-log.md",
     "hooks/check-session-log.mjs", "hooks/claude-notify.mjs", "hooks/historico.mjs", "hooks/audit-dir.mjs",
-    "skills/revisar-logs/SKILL.md",
+    "hooks/exportar.mjs", "skills/exportar/SKILL.md", "skills/revisar-logs/SKILL.md",
     "skills/relatorio/SKILL.md", "skills/push/SKILL.md"]) {
     assert.ok(existsSync(join(dir, f)), f);
   }
@@ -265,6 +265,130 @@ test("histórico: arquiva conversa em ficha, busca e avisa mês fechado", () => 
   assert.equal(inicio.status, 0, inicio.stderr);
   assert.match(JSON.parse(inicio.stdout).hookSpecificOutput.additionalContext, /\/relatorio 2020-01/);
   assert.equal(hook(hist, { hook_event_name: "SessionStart" }).stdout.trim(), "", "avisa no máximo uma vez por dia");
+
+  // Com o cwd da sessão, o SessionStart diz ao Claude onde ficam os logs do projeto.
+  const comCwd = JSON.parse(hook(hist, { hook_event_name: "SessionStart", cwd: proj }).stdout);
+  assert.ok(comCwd.hookSpecificOutput.additionalContext.includes(logsDe(dir, basename(proj))));
+});
+
+test("exporta e restaura em outra home, trocando os caminhos", () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-audit-"));
+  cli(dir);
+  const script = join(dir, "hooks", "exportar.mjs");
+  const rodar = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: ENV });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return r.stdout;
+  };
+  const cod = (p: string) => p.replace(/[^a-zA-Z0-9]/g, "-");
+
+  // Máquina de origem: home falsa com um projeto dentro e outro fora dela.
+  const casa = realpathSync(mkdtempSync(join(tmpdir(), "claude-audit-casa-")));
+  const C = join(casa, ".claude");
+  const proj = join(casa, "proj");
+  // Fora da home e inexistente na máquina nova (o /tmp do teste é o mesmo nas duas).
+  const fora = `${casa}-fora-que-sumiu`;
+  const escrever = (path: string, texto: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, texto);
+  };
+  escrever(join(C, "audit", "projetos.json"), JSON.stringify({ proj, fora }));
+  escrever(join(C, "audit", "proj", "logs", "2020-01-01-x.md"), `editei ${proj}/a.ts\n`);
+  escrever(join(C, "rules", "licoes.md"), "# minhas lições\n");
+  escrever(join(C, "settings.json"), JSON.stringify({
+    hooks: { Stop: [{ hooks: [{ type: "command", command: `"/nao/existe/node" "${C}/hooks/meu.sh"` }] }] },
+    enabledPlugins: { "x@y": true },
+  }));
+  escrever(join(C, "hooks", "meu.sh"), `echo ${C}\n`);
+  escrever(join(C, "hooks", "historico.mjs"), "do pacote: não exporta");
+  escrever(join(C, ".credentials.json"), "segredo");
+  escrever(join(C, "projects", cod(proj), "memory", "m.md"), `projeto em ${proj}\n`);
+  escrever(join(C, "projects", cod(proj), "s.jsonl"), `{"cwd":"${proj}"}\n`);
+  escrever(join(casa, ".claude-mem", "db.sqlite"), "banco");
+  escrever(join(casa, ".claude.json"), JSON.stringify({ mcpServers: { db: { command: "srv", env: { TOKEN: "abc" } } } }));
+  escrever(join(proj, ".claude", "rules", "licoes.md"), "# lições do projeto\n");
+  escrever(join(proj, ".claude", "logs", "velho.md"), "log antigo");
+  // Nome que o Windows e o exFAT recusam (só dá para criar fora do Windows).
+  const nomeRuim = process.platform !== "win32";
+  if (nomeRuim) escrever(join(C, "audit", "proj", "logs", "a:b?.md"), "x");
+
+  const destino = mkdtempSync(join(tmpdir(), "claude-audit-pendrive-"));
+  const exportado = rodar("exportar", destino, "--home", casa);
+  assert.match(exportado, /Exportado/);
+  const pacote = join(destino, readdirSync(destino)[0]);
+  if (nomeRuim) {
+    assert.match(exportado, /renomeado/);
+    assert.ok(existsSync(join(pacote, "claude", "audit", "proj", "logs", "a_b_.md")));
+  }
+  for (const f of ["LEIAME.md", "manifesto.json", "restaurar.mjs", "claude/rules/licoes.md", "claude/hooks/meu.sh",
+    "claude-mem/db.sqlite", "projetos/proj/rules/licoes.md"]) {
+    assert.ok(existsSync(join(pacote, f)), f);
+  }
+  for (const f of ["claude/.credentials.json", "claude/hooks/historico.mjs", "projetos/proj/logs/velho.md"]) {
+    assert.ok(!existsSync(join(pacote, f)), f);
+  }
+  assert.ok(!readFileSync(join(pacote, "manifesto.json"), "utf8").includes("abc"), "segredo de MCP fora do pacote");
+
+  // Máquina nova: outra home, com o projeto no mesmo lugar relativo; "fora" não existe lá.
+  const nova = realpathSync(mkdtempSync(join(tmpdir(), "claude-audit-nova-")));
+  const N = join(nova, ".claude");
+  mkdirSync(join(nova, "proj"));
+  const restaurar = (...extra: string[]) => {
+    const r = spawnSync(process.execPath, [join(pacote, "restaurar.mjs"), "restaurar", pacote, "--home", nova, ...extra], { encoding: "utf8", env: ENV });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return r.stdout;
+  };
+  const saida = restaurar();
+  assert.match(saida, new RegExp(`fora: origem ${fora.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`));
+  assert.match(saida, /\/nao\/existe\/node/);
+  assert.match(saida, /claude plugin install x@y/);
+  assert.match(saida, /-e TOKEN=<preencher>/);
+
+  // Caminhos trocados saem com "/" (vale em qualquer sistema); o mapa sai no formato nativo.
+  const fwd = (p: string) => p.replace(/\\/g, "/");
+  const mapa = JSON.parse(readFileSync(join(N, "audit", "projetos.json"), "utf8"));
+  assert.equal(mapa.proj, join(nova, "proj"));
+  assert.equal(readFileSync(join(N, "audit", "proj", "logs", "2020-01-01-x.md"), "utf8"), `editei ${fwd(join(nova, "proj"))}/a.ts\n`);
+  assert.equal(readFileSync(join(N, "hooks", "meu.sh"), "utf8"), `echo ${fwd(N)}\n`);
+  assert.ok(readFileSync(join(N, "settings.json"), "utf8").includes(`${fwd(N)}/hooks/meu.sh`), "caminho trocado dentro do JSON");
+  assert.equal(readFileSync(join(N, "projects", cod(join(nova, "proj")), "memory", "m.md"), "utf8"), `projeto em ${fwd(join(nova, "proj"))}\n`);
+  assert.equal(readFileSync(join(N, "projects", cod(join(nova, "proj")), "s.jsonl"), "utf8"), `{"cwd":"${proj}"}\n`, "conversa intacta");
+  assert.equal(readFileSync(join(nova, ".claude-mem", "db.sqlite"), "utf8"), "banco");
+  assert.equal(readFileSync(join(nova, "proj", ".claude", "rules", "licoes.md"), "utf8"), "# lições do projeto\n");
+  assert.ok(!existsSync(join(N, ".credentials.json")));
+
+  // De novo, mapeando o projeto que faltava: sem duplicar e sem backups.
+  const novoFora = mkdtempSync(join(tmpdir(), "claude-audit-novo-fora-"));
+  const again = restaurar("--mapear", `${fora}=${novoFora}`);
+  assert.doesNotMatch(again, /Projetos não encontrados/);
+  assert.match(again, /0 backup/);
+  assert.equal(JSON.parse(readFileSync(join(N, "audit", "projetos.json"), "utf8")).fora, novoFora);
+});
+
+test("troca de caminhos entre Windows, Linux e macOS", async () => {
+  const { criarTroca } = await import("../hooks/exportar.js");
+  // Windows → Linux, em JSON: caminho escapado, unidade em minúscula, resto das pastas.
+  const winLinux = criarTroca([["C:\\Users\\jal", "/home/ana"]], true);
+  assert.equal(
+    winLinux(JSON.stringify({ a: "C:\\Users\\jal\\proj\\x.md", b: "c:/Users/jal/y", c: "C:\\Users\\jal\\z\nfim" })),
+    JSON.stringify({ a: "/home/ana/proj/x.md", b: "/home/ana/y", c: "/home/ana/z\nfim" }),
+  );
+  // Windows → Linux, em texto.
+  assert.equal(criarTroca([["C:\\Users\\jal", "/home/ana"]], false)("ver C:\\Users\\jal\\proj\\a.ts agora"), "ver /home/ana/proj/a.ts agora");
+  // Linux → Windows, em JSON: sai com "/", sem barra solta que quebre o JSON.
+  const linuxWin = criarTroca([["/var/home/jal", "C:\\Users\\ana"]], true);
+  const saida = linuxWin(JSON.stringify({ cmd: 'node "/var/home/jal/.claude/hooks/x.mjs"' }));
+  assert.deepEqual(JSON.parse(saida), { cmd: 'node "C:/Users/ana/.claude/hooks/x.mjs"' });
+  // Vários caminhos seguidos, com e sem aspas, e pasta com espaço.
+  assert.deepEqual(
+    JSON.parse(criarTroca([["/home/jal", "/home/ana"]], true)(JSON.stringify({ m: "cp '/home/jal/a.png' '/home/jal/b' e /home/jal/c /home/jal/d" }))),
+    { m: "cp '/home/ana/a.png' '/home/ana/b' e /home/ana/c /home/ana/d" },
+  );
+  assert.equal(criarTroca([["C:\\Users\\jal", "/home/ana"]], false)("C:\\Users\\jal\\Área de Trabalho\\x.md"), "/home/ana/Área de Trabalho/x.md");
+  // Linux diferencia maiúsculas: troca o caminho exato e só ele.
+  assert.equal(criarTroca([["/tmp/Casa-Ab", "/home/ana"]], false)("/tmp/Casa-Ab/x /tmp/casa-ab/x"), "/home/ana/x /tmp/casa-ab/x");
+  // Não troca um caminho que só começa igual.
+  assert.equal(criarTroca([["/home/jal", "/home/ana"]], false)("/home/jal2/x e /home/jal/x"), "/home/jal2/x e /home/ana/x");
 });
 
 test("desinstala só o que é do pacote", () => {

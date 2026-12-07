@@ -34,6 +34,7 @@ Funciona em Linux, macOS e Windows (testado no CI nos três). Só requer Node �
 | `check-session-log.mjs` | `hooks/` (Stop) | Bloqueia o fim do turno se a sessão editou arquivos do projeto e não há log com o `session:` dela |
 | `claude-notify.mjs` | `hooks/` (Stop e Notification, opcional) | Notifica ao terminar (exceto com subagents ainda rodando) e ao pedir input |
 | `historico.mjs` | `hooks/` (SessionStart e SessionEnd) | Guarda cada conversa como ficha (com custo estimado) em `audit/<projeto>/sessoes/AAAA-MM/` antes que o Claude Code a apague (30 dias); avisa de mês fechado sem relatório; no início da sessão, informa a pasta de logs do projeto |
+| `exportar.mjs` + `exportar` | `hooks/` e `skills/` | `/exportar`: copia o que este pacote não instala para levar a outro computador, e restaura |
 | `audit-dir.mjs` | `hooks/` (módulo) | Resolve a pasta de logs `audit/<projeto>/logs/` e mantém o mapa `audit/projetos.json`; usado pelos dois hooks acima |
 | `revisar-logs` | `skills/` | Revisão humana dos logs e promoção de lições |
 | `relatorio` | `skills/` | Relatório mensal e anual (geral ou por projeto) cruzado com as lições, e busca de tarefas antigas |
@@ -62,6 +63,20 @@ O `/insights` nativo sobrescreve o relatório anterior, analisa só parte das se
 O script também roda à mão: `node ~/.claude/hooks/historico.mjs arquivar | mes <mês> [ano] [pastas...] | buscar <termos...> | pendentes`.
 
 Logs ficam numa pasta central, `~/.claude/audit/<projeto>/logs/`, fora dos repositórios: não vão para o git e acompanham o `~/.claude` num backup ou numa troca de máquina. `<projeto>` é o nome da pasta onde a sessão começou (`_home` para a home). `~/.claude/audit/projetos.json` liga cada nome ao caminho do projeto; um segundo projeto com o mesmo nome vira `<pai>-<nome>`. Ao trocar de máquina com outro caminho de home, ajuste os caminhos nesse arquivo. Logs no local antigo (`<projeto>/.claude/logs/`) não são mais lidos; para migrar, copie cada pasta para `~/.claude/audit/<projeto>/logs/` e registre o projeto no `projetos.json`.
+
+## Levar para outro computador
+
+O instalador põe regras, hooks e skills no lugar; o **`/exportar [destino]`** leva o resto para uma pasta `claude-export-AAAA-MM-DD/`:
+
+- tudo de `~/.claude/audit/`, `rules/`, `CLAUDE.md`, `settings.json`, `keybindings.json`;
+- memória e conversas de `~/.claude/projects/` e o banco do claude-mem (`~/.claude-mem/`);
+- hooks, skills e agents seus que não são deste pacote nem do GSD;
+- a config de cada projeto em `<projeto>/.claude/` que não está no git;
+- a lista de plugins, marketplaces e servidores MCP (sem segredos) para reinstalar.
+
+Não leva o login (`.credentials.json`) nem caches. O pacote traz conversas e logs: trate-o como dado pessoal.
+
+No computador novo: instale o Claude Code, faça login e peça ao Claude para restaurar a pasta ("salva isso", ou `/exportar importar <pasta>` com este pacote instalado). O `LEIAME.md` do pacote orienta o Claude e o `restaurar.mjs` faz a cópia sem depender de nada instalado: troca a home antiga pela nova nos arquivos de texto, no `audit/projetos.json` e nos nomes das pastas de `projects/`, faz backup do que já existia e lista as pendências (projetos em outro lugar, que se corrigem com `--mapear <origem>=<novo>`, programas ausentes, comandos de plugins e MCP).
 
 ## Plugins recomendados
 

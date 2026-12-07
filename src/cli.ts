@@ -59,6 +59,9 @@ const FILES: { src: string; dest: string; keep?: boolean }[] = [
   { src: "dist/hooks/historico.js", dest: "hooks/historico.mjs" },
   // Módulo comum dos dois hooks acima: pasta de logs em audit/<projeto>/logs/.
   { src: "dist/hooks/audit-dir.mjs", dest: "hooks/audit-dir.mjs" },
+  // Exporta e restaura o que este instalador não cobre (skill /exportar).
+  { src: "dist/hooks/exportar.js", dest: "hooks/exportar.mjs" },
+  { src: "assets/skills/exportar/SKILL.md", dest: "skills/exportar/SKILL.md" },
   { src: "assets/skills/revisar-logs/SKILL.md", dest: "skills/revisar-logs/SKILL.md" },
   { src: "assets/skills/relatorio/SKILL.md", dest: "skills/relatorio/SKILL.md" },
   { src: "assets/skills/push/SKILL.md", dest: "skills/push/SKILL.md" },
@@ -256,7 +259,7 @@ async function install(): Promise<void> {
   console.log("\nPlugins recomendados:");
   await installPlugins();
 
-  console.log("\nPronto. Reinicie o Claude Code para carregar regras, hooks e as skills /revisar-logs, /relatorio e /push.");
+  console.log("\nPronto. Reinicie o Claude Code para carregar regras, hooks e as skills /revisar-logs, /relatorio, /push e /exportar.");
 }
 
 async function uninstall(): Promise<void> {
