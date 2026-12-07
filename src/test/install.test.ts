@@ -2,9 +2,9 @@
 // Rodam em Linux, macOS e Windows no CI.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -16,9 +16,16 @@ function cli(dir: string, ...args: string[]): string {
   return r.stdout;
 }
 
+// Sem CLAUDE_PROJECT_DIR: os testes podem rodar dentro de uma sessão do Claude Code,
+// e os hooks preferem essa variável ao cwd do JSON.
+const { CLAUDE_PROJECT_DIR: _ignorado, CLAUDE_CONFIG_DIR: _ignorado2, ...ENV } = process.env;
+
 function hook(file: string, input: object, ...args: string[]) {
-  return spawnSync(process.execPath, [file, ...args], { input: JSON.stringify(input), encoding: "utf8" });
+  return spawnSync(process.execPath, [file, ...args], { input: JSON.stringify(input), encoding: "utf8", env: ENV });
 }
+
+// Pasta de logs de um projeto dentro da instalação em `dir`.
+const logsDe = (dir: string, nome: string) => join(dir, "audit", nome, "logs");
 
 const settingsOf = (dir: string) => JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
 
@@ -32,7 +39,8 @@ test("instala, é idempotente e preserva o que é do usuário", () => {
 
   cli(dir);
   for (const f of ["rules/como-trabalhar.md", "rules/auditoria.md", "rules/licoes.md", "templates/session-log.md",
-    "hooks/check-session-log.mjs", "hooks/claude-notify.mjs", "hooks/historico.mjs", "skills/revisar-logs/SKILL.md",
+    "hooks/check-session-log.mjs", "hooks/claude-notify.mjs", "hooks/historico.mjs", "hooks/audit-dir.mjs",
+    "skills/revisar-logs/SKILL.md",
     "skills/relatorio/SKILL.md", "skills/push/SKILL.md"]) {
     assert.ok(existsSync(join(dir, f)), f);
   }
@@ -74,12 +82,36 @@ test("hook de log bloqueia sem log e libera com log da sessão", () => {
   const out = JSON.parse(blocked.stdout);
   assert.equal(out.decision, "block");
   assert.ok(out.reason.includes(join(dir, "templates", "session-log.md")));
+  // O log vai para a pasta central, com o nome da pasta do projeto.
+  const nome = basename(proj);
+  assert.ok(out.reason.includes(logsDe(dir, nome)), out.reason);
+  const mapa = JSON.parse(readFileSync(join(dir, "audit", "projetos.json"), "utf8"));
+  assert.equal(mapa[nome], realpathSync(proj));
 
+  // Log no local antigo (<projeto>/.claude/logs/) não conta mais.
   mkdirSync(join(proj, ".claude", "logs"), { recursive: true });
   writeFileSync(join(proj, ".claude", "logs", "x.md"), "---\nsession: abc\n---\n");
+  assert.equal(JSON.parse(hook(file, input).stdout).decision, "block");
+
+  mkdirSync(logsDe(dir, nome), { recursive: true });
+  writeFileSync(join(logsDe(dir, nome), "x.md"), "---\nsession: abc\n---\n");
   const released = hook(file, input);
   assert.equal(released.status, 0, released.stderr);
   assert.equal(released.stdout.trim(), "");
+
+  // Outro projeto com o mesmo nome em outra pasta ganha <pai>-<nome>.
+  const outroPai = mkdtempSync(join(tmpdir(), "claude-audit-pai-"));
+  const homonimo = join(outroPai, nome);
+  mkdirSync(homonimo);
+  writeFileSync(
+    transcript,
+    JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", name: "Write", input: { file_path: join(homonimo, "a.txt") } }] },
+    }),
+  );
+  const colisao = JSON.parse(hook(file, { ...input, cwd: homonimo }).stdout);
+  assert.ok(colisao.reason.includes(logsDe(dir, `${basename(outroPai)}-${nome}`)), colisao.reason);
 });
 
 test("hook de notificação nunca falha", () => {
@@ -94,18 +126,18 @@ test("histórico: arquiva conversa em ficha, busca e avisa mês fechado", () => 
   const dir = mkdtempSync(join(tmpdir(), "claude-audit-"));
   cli(dir);
   const proj = mkdtempSync(join(tmpdir(), "claude-audit-proj-"));
-  mkdirSync(join(proj, ".claude", "logs"), { recursive: true });
-  writeFileSync(
-    join(proj, ".claude", "logs", "2020-01-15-webhook.md"),
-    "---\nsession: s1\ndate: 2020-01-15\nrevisao: pendente\n---\n\n# Webhook do Asaas\n",
-  );
-  // Cópia idêntica em outro projeto conta uma vez só.
   const copia = mkdtempSync(join(tmpdir(), "claude-audit-proj-"));
-  mkdirSync(join(copia, ".claude", "logs"), { recursive: true });
+  mkdirSync(join(dir, "audit"), { recursive: true });
   writeFileSync(
-    join(copia, ".claude", "logs", "2020-01-15-webhook.md"),
-    readFileSync(join(proj, ".claude", "logs", "2020-01-15-webhook.md")),
+    join(dir, "audit", "projetos.json"),
+    JSON.stringify({ [basename(proj)]: realpathSync(proj), [basename(copia)]: realpathSync(copia) }),
   );
+  const log = "---\nsession: s1\ndate: 2020-01-15\nrevisao: pendente\n---\n\n# Webhook do Asaas\n";
+  // Cópia idêntica em outro projeto conta uma vez só.
+  for (const p of [proj, copia]) {
+    mkdirSync(logsDe(dir, basename(p)), { recursive: true });
+    writeFileSync(join(logsDe(dir, basename(p)), "2020-01-15-webhook.md"), log);
+  }
   const linhas = (cwd: string, ...entradas: object[]) => entradas.map((e) => JSON.stringify({ cwd, ...e })).join("\n");
   mkdirSync(join(dir, "projects", "p"), { recursive: true });
   writeFileSync(
@@ -166,13 +198,15 @@ test("histórico: arquiva conversa em ficha, busca e avisa mês fechado", () => 
   );
   writeFileSync(join(dir, "projects", "p", "s2.jsonl"),linhas(copia, { type: "user", timestamp: "2020-01-16T12:00:00Z", message: { content: "outra" } }));
   const hist = join(dir, "hooks", "historico.mjs");
-  const rodar = (...args: string[]) => spawnSync(process.execPath, [hist, ...args], { encoding: "utf8" });
+  const rodar = (...args: string[]) => spawnSync(process.execPath, [hist, ...args], { encoding: "utf8", env: ENV });
 
   assert.match(rodar("arquivar").stdout, /^2 conversa/);
   assert.match(rodar("arquivar").stdout, /^0 conversa/, "idempotente");
 
-  const nome = proj.split(/[\\/]/).at(-1)!;
-  const ficha = JSON.parse(readFileSync(join(dir, "historico", "2020", "01", nome, "sessoes", "s1.json"), "utf8"));
+  // Fichas ficam em audit/<projeto>/sessoes/AAAA-MM/, ao lado dos logs do projeto.
+  const fichaDe = (p: string, id: string) =>
+    JSON.parse(readFileSync(join(dir, "audit", basename(p), "sessoes", "2020-01", `${id}.json`), "utf8"));
+  const ficha = fichaDe(proj, "s1");
   assert.equal(ficha.titulo, "Webhook do pagamento");
   assert.deepEqual(ficha.mensagens, ["faz o webhook", "/relatorio busca x"]);
   assert.deepEqual(ficha.arquivos, [join("src", "a.ts")]);
@@ -187,7 +221,7 @@ test("histórico: arquiva conversa em ficha, busca e avisa mês fechado", () => 
     "claude-opus-5-5": { requisicoes: 1, custo_usd: 0.078 },
     "claude-sonnet-5-5": { requisicoes: 1, custo_usd: 0.022 },
   });
-  const s2 = JSON.parse(readFileSync(join(dir, "historico", "2020", "01", copia.split(/[\\/]/).at(-1)!, "sessoes", "s2.json"), "utf8"));
+  const s2 = fichaDe(copia, "s2");
   assert.equal(s2.custo_usd, null, "sem uso registrado: sem custo");
 
   const digest = rodar("mes", "2020-01").stdout;
@@ -195,6 +229,18 @@ test("histórico: arquiva conversa em ficha, busca e avisa mês fechado", () => 
   assert.match(digest, /custo: US\$ 0\.10 \(subagentes US\$ 0\.02\)/);
   assert.match(digest, /1 log\(s\) de auditoria/);
   assert.match(digest, /cópia idêntica em/);
+  // O digest diz onde a skill escreve cada resumo.
+  assert.ok(digest.includes(join(dir, "audit", "relatorios", "2020", "01")), digest);
+  assert.ok(digest.includes(join(dir, "audit", basename(proj), "resumos", "2020-01.md")), digest);
+
+  // Com o resumo geral do mês escrito, o mês deixa de ser pendente.
+  mkdirSync(join(dir, "audit", "relatorios", "2020", "01"), { recursive: true });
+  assert.match(rodar("pendentes").stdout, /2020-01/);
+  writeFileSync(join(dir, "audit", "relatorios", "2020", "01", "resumo.md"), "resumo");
+  assert.doesNotMatch(rodar("pendentes").stdout, /2020-01/);
+  writeFileSync(join(dir, "audit", "relatorios", "2020", "01", "indice.md"), "- 2020-01-15 · x · Pix do checkout · palavras-chave: cobrança\n");
+  assert.match(rodar("buscar", "cobrança").stdout, /\[índice\]/);
+  rmSync(join(dir, "audit", "relatorios", "2020", "01", "resumo.md")); // o aviso do SessionStart abaixo precisa do mês pendente
 
   // Mês por nome, abreviação ou número; sem ano = ano atual.
   for (const args of [["janeiro", "2020"], ["jan/2020"], ["01/2020"], ["1", "2020"], ["jan/20"], ["2020-1"]]) {
@@ -229,14 +275,14 @@ test("desinstala só o que é do pacote", () => {
     JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "meu-hook" }] }] } }),
   );
   cli(dir);
-  mkdirSync(join(dir, "historico", "2020", "01"), { recursive: true });
-  writeFileSync(join(dir, "historico", "2020", "01", "resumo.md"), "meu histórico");
+  mkdirSync(join(dir, "audit", "relatorios", "2020", "01"), { recursive: true });
+  writeFileSync(join(dir, "audit", "relatorios", "2020", "01", "resumo.md"), "meu histórico");
   cli(dir, "uninstall");
 
   assert.ok(!existsSync(join(dir, "hooks", "check-session-log.mjs")));
   assert.ok(!existsSync(join(dir, "hooks", "historico.mjs")));
   assert.ok(!existsSync(join(dir, "skills", "relatorio", "SKILL.md")));
-  assert.equal(readFileSync(join(dir, "historico", "2020", "01", "resumo.md"), "utf8"), "meu histórico");
+  assert.equal(readFileSync(join(dir, "audit", "relatorios", "2020", "01", "resumo.md"), "utf8"), "meu histórico");
   assert.ok(!existsSync(join(dir, "rules", "auditoria.md")));
   assert.equal(readFileSync(join(dir, "CLAUDE.md"), "utf8"), "# Meu\n\nfoo\n");
   assert.deepEqual(settingsOf(dir).hooks, { Stop: [{ hooks: [{ type: "command", command: "meu-hook" }] }] });

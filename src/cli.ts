@@ -57,6 +57,8 @@ const FILES: { src: string; dest: string; keep?: boolean }[] = [
   { src: "dist/hooks/check-session-log.js", dest: "hooks/check-session-log.mjs" },
   { src: "dist/hooks/claude-notify.js", dest: "hooks/claude-notify.mjs" },
   { src: "dist/hooks/historico.js", dest: "hooks/historico.mjs" },
+  // Módulo comum dos dois hooks acima: pasta de logs em audit/<projeto>/logs/.
+  { src: "dist/hooks/audit-dir.mjs", dest: "hooks/audit-dir.mjs" },
   { src: "assets/skills/revisar-logs/SKILL.md", dest: "skills/revisar-logs/SKILL.md" },
   { src: "assets/skills/relatorio/SKILL.md", dest: "skills/relatorio/SKILL.md" },
   { src: "assets/skills/push/SKILL.md", dest: "skills/push/SKILL.md" },
@@ -263,7 +265,7 @@ async function uninstall(): Promise<void> {
   writeClaudeMd("");
   writeSettings(stripHooks, "- settings.json (hooks claude-audit)");
   console.log(
-    "\nRemovido. Mantidos: logs dos projetos, histórico de sessões (historico/), attribution.commit no settings.json e backups .bak-*." +
+    "\nRemovido. Mantidos: tudo em audit/ (logs, fichas de sessão e relatórios), attribution.commit no settings.json e backups .bak-*." +
       "\nPlugins (GSD, claude-mem, context-mode) não são removidos por aqui.",
   );
 }

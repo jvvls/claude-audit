@@ -15,12 +15,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AUDIT_DIR, RELATORIOS, lerMapa, nomeAudit, pastaLogs, pastasProjetos } from "./audit-dir.mjs";
 
-// Este arquivo fica em <claude>/hooks/.
+// Este arquivo fica em <claude>/hooks/. Tudo o que ele grava fica em <claude>/audit/:
+//   <projeto>/sessoes/AAAA-MM/<id>.json   fichas
+//   <projeto>/resumos/AAAA-MM.md          resumo do projeto no mês (escrito pela skill)
+//   relatorios/AAAA/MM/{resumo,indice}.md relatório geral do mês (escrito pela skill)
+//   estado.json                           o que já foi arquivado
 const CLAUDE_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const PROJECTS = join(CLAUDE_DIR, "projects");
-const HIST = join(CLAUDE_DIR, "historico");
-const ESTADO = join(HIST, "estado.json");
+const ESTADO = join(AUDIT_DIR, "estado.json");
 const MAX_MSG = 2000; // caracteres por mensagem na ficha
 const MAX_MSG_DIGEST = 500; // caracteres por mensagem no digest do mês
 const MAX_GAP_MS = 10 * 60 * 1000; // pausa maior que isso não conta como tempo ativo
@@ -108,12 +112,15 @@ function real(path: string): string {
   }
 }
 
-const HOME = real(homedir());
-
+// Nome do projeto em audit/ (o mesmo do projetos.json); cria a entrada se faltar.
 function nomeProjeto(path: string): string {
-  if (!path) return "_sem-projeto";
-  if (path === homedir() || real(path) === HOME) return "_home";
-  return basename(path) || "_raiz";
+  return nomeAudit(path) ?? "_sem-projeto";
+}
+
+// Nome para exibir: o do mapa quando o projeto já tem pasta; senão o da ficha.
+// Fichas antigas guardam o nome da pasta (basename), que pode colidir.
+function nomeExibido(path: string, padrao: string): string {
+  return nomeAudit(path, false) ?? padrao;
 }
 
 function cortar(texto: string, max: number): string {
@@ -143,8 +150,8 @@ function textoDoUsuario(entry: any): string[] {
 }
 
 function acharLog(projetoPath: string, sessionId: string): string | null {
-  const dir = join(projetoPath, ".claude", "logs");
-  if (!projetoPath || !existsSync(dir)) return null;
+  const dir = pastaLogs(projetoPath, false);
+  if (!dir || !existsSync(dir)) return null;
   for (const nome of readdirSync(dir)) {
     if (!nome.endsWith(".md")) continue;
     try {
@@ -313,7 +320,7 @@ function mtimeConversa(path: string, sessionId: string): number {
 
 function caminhoFicha(f: Ficha): string {
   const d = new Date(f.inicio);
-  return join(HIST, String(d.getFullYear()), pad(d.getMonth() + 1), f.projeto, "sessoes", `${f.session}.json`);
+  return join(AUDIT_DIR, nomeProjeto(f.projeto_path), "sessoes", anoMes(d), `${f.session}.json`);
 }
 
 function conversas(): { id: string; path: string; mtime: number }[] {
@@ -361,13 +368,9 @@ export function arquivar(): number {
 // ---------- leitura do histórico ----------
 
 function fichasDoMes(ym: string): Ficha[] {
-  const [ano, mes] = ym.split("-");
-  const dir = join(HIST, ano, mes);
-  if (!existsSync(dir)) return [];
   const fichas: Ficha[] = [];
-  for (const proj of readdirSync(dir, { withFileTypes: true })) {
-    if (!proj.isDirectory()) continue;
-    const sdir = join(dir, proj.name, "sessoes");
+  for (const proj of pastasProjetos()) {
+    const sdir = join(proj, "sessoes", ym);
     if (!existsSync(sdir)) continue;
     for (const arq of readdirSync(sdir)) {
       const f = lerJson<Ficha | null>(join(sdir, arq), null);
@@ -384,6 +387,7 @@ type Log = {
   data: string;
   titulo: string;
   meta: Record<string, string>;
+  sessoes: string[]; // ids de sessão citados no log, em qualquer lugar (como o acharLog)
   copias: string[]; // mesmo conteúdo em outros projetos (pasta copiada entre repos)
 };
 
@@ -398,14 +402,18 @@ function frontmatter(texto: string): Record<string, string> {
   return meta;
 }
 
-// Logs de sessão (raiz de .claude/logs/) de todos os projetos já vistos. Logs
-// idênticos em mais de um projeto contam uma vez, no primeiro projeto em ordem.
-// O filtro vem antes da deduplicação: a cópia que fica é uma das pastas pedidas.
+// Logs de sessão (raiz de <claude>/audit/<projeto>/logs/) dos projetos em
+// audit/projetos.json. Logs idênticos em mais de um projeto contam uma vez, no
+// primeiro projeto em ordem. O filtro vem antes da deduplicação: a cópia que fica
+// é uma das pastas pedidas.
 function todosOsLogs(casa: (path: string) => boolean = () => true): Log[] {
   const logs: Log[] = [];
   const vistos = new Map<string, Log>();
-  for (const proj of lerEstado().projetos.filter(casa)) {
-    const dir = join(proj, ".claude", "logs");
+  const mapa = lerMapa();
+  for (const nomeDir of Object.keys(mapa).sort()) {
+    const proj = mapa[nomeDir];
+    if (!casa(proj)) continue;
+    const dir = join(AUDIT_DIR, nomeDir, "logs");
     if (!existsSync(dir)) continue;
     for (const nome of readdirSync(dir)) {
       if (!nome.endsWith(".md")) continue;
@@ -425,7 +433,10 @@ function todosOsLogs(casa: (path: string) => boolean = () => true): Log[] {
       const meta = frontmatter(texto);
       const data = (meta.date || nome.slice(0, 10)).slice(0, 10);
       const titulo = texto.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? nome;
-      const log = { path, projeto: nomeProjeto(proj), projeto_path: proj, data, titulo, meta, copias: [] };
+      const sessoes = [...texto.matchAll(/^session:\s*(\S+)/gm)].map((m) => m[1]).concat(
+        texto.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [],
+      );
+      const log = { path, projeto: nomeDir, projeto_path: proj, data, titulo, meta, sessoes, copias: [] };
       vistos.set(hash, log);
       logs.push(log);
     }
@@ -512,19 +523,24 @@ export function digestMes(ym: string, pastas: string[] = []): string {
   // Agrupa pelo caminho: pastas diferentes com o mesmo nome (~/.ssh/dataviva e
   // ~/Documentos/dataviva) são projetos diferentes.
   const projetos = new Map<string, { nome: string; path: string; fichas: Ficha[]; logs: Log[] }>();
+  // A chave é o caminho real: o mapa guarda caminhos reais, a ficha guarda o cwd.
   const de = (nome: string, path: string) => {
-    if (!projetos.has(path)) projetos.set(path, { nome, path, fichas: [], logs: [] });
-    return projetos.get(path)!;
+    const chave = real(path);
+    if (!projetos.has(chave)) projetos.set(chave, { nome, path: chave, fichas: [], logs: [] });
+    return projetos.get(chave)!;
   };
-  for (const f of fichas) de(f.projeto, f.projeto_path).fichas.push(f);
+  for (const f of fichas) de(nomeExibido(f.projeto_path, f.projeto), f.projeto_path).fichas.push(f);
   for (const l of logs) de(l.projeto, l.projeto_path).logs.push(l);
   const repetidos = new Set(
     [...projetos.values()].map((p) => p.nome).filter((n, i, todos) => todos.indexOf(n) !== i),
   );
 
+  // Ficha já coberta por um log conta como a mesma tarefa. Pela sessão também:
+  // fichas antigas apontam para logs no local anterior (<projeto>/.claude/logs/).
   const comLog = new Set(logs.map((l) => l.path));
-  const tarefas = (p: { fichas: Ficha[]; logs: Log[] }) =>
-    p.logs.length + p.fichas.filter((f) => !f.log || !comLog.has(f.log)).length;
+  const comSessao = new Set(logs.flatMap((l) => l.sessoes));
+  const coberta = (f: Ficha) => (f.log !== null && comLog.has(f.log)) || comSessao.has(f.session);
+  const tarefas = (p: { fichas: Ficha[]; logs: Log[] }) => p.logs.length + p.fichas.filter((f) => !coberta(f)).length;
   const ordem = [...projetos.entries()].sort((a, b) => tarefas(b[1]) - tarefas(a[1]));
 
   const out: string[] = [`# Digest ${ym}${filtro ? ` (filtro: ${filtro})` : ""}`, ""];
@@ -532,7 +548,10 @@ export function digestMes(ym: string, pastas: string[] = []): string {
     `${projetos.size} projeto(s) · ${fichas.length} sessão(ões) com ficha · ${logs.length} log(s) de auditoria · ` +
       `custo estimado (preço de API): ${custoTotal(fichas)}`,
   );
-  out.push(`Lições globais: ${join(CLAUDE_DIR, "rules", "licoes.md")}`, "");
+  out.push(`Lições globais: ${join(CLAUDE_DIR, "rules", "licoes.md")}`);
+  // Onde a skill escreve: a pasta do mês em relatorios/ (resumo.md, indice.md, pastas-*.md).
+  const [ano, mes] = ym.split("-");
+  out.push(`Relatórios gerais do mês: ${join(RELATORIOS, ano, mes)}`, "");
   for (const [, p] of ordem) {
     const nome = p.nome;
     const rotulo = repetidos.has(nome) ? `${nome} (${p.path})` : nome;
@@ -540,8 +559,8 @@ export function digestMes(ym: string, pastas: string[] = []): string {
     if (p.fichas.length) out.push(`custo estimado: ${custoTotal(p.fichas)}`);
     const licoes = join(p.path, ".claude", "rules", "licoes.md");
     if (existsSync(licoes)) out.push(`lições do projeto: ${licoes}`);
-    const resumo = join(HIST, ...ym.split("-"), nome, "resumo.md");
-    if (existsSync(resumo)) out.push(`resumo existente: ${resumo}`);
+    const resumo = join(AUDIT_DIR, nomeProjeto(p.path), "resumos", `${ym}.md`);
+    out.push(`resumo do projeto: ${resumo}${existsSync(resumo) ? " (já existe)" : ""}`);
     if (p.logs.length) {
       out.push("", "### Logs de auditoria");
       for (const l of p.logs) {
@@ -605,13 +624,14 @@ export function buscar(termos: string[]): string {
       continue;
     }
   }
-  for (const path of arquivosRecursivos(HIST, ".json")) {
-    if (!path.includes(`${sep}sessoes${sep}`)) continue;
-    const f = lerJson<Ficha | null>(path, null);
-    if (!f) continue;
-    avaliar("sessão", dia(new Date(f.inicio)), f.projeto, path, f.titulo, [f.titulo, ...f.mensagens, ...f.arquivos].join("\n"));
+  for (const proj of pastasProjetos()) {
+    for (const path of arquivosRecursivos(join(proj, "sessoes"), ".json")) {
+      const f = lerJson<Ficha | null>(path, null);
+      if (!f) continue;
+      avaliar("sessão", dia(new Date(f.inicio)), basename(proj), path, f.titulo, [f.titulo, ...f.mensagens, ...f.arquivos].join("\n"));
+    }
   }
-  for (const path of arquivosRecursivos(HIST, "indice.md")) {
+  for (const path of arquivosRecursivos(RELATORIOS, "indice.md")) {
     for (const linha of readFileSync(path, "utf8").split("\n")) {
       if (!linha.startsWith("- ")) continue;
       const data = linha.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
@@ -632,18 +652,22 @@ export function buscar(termos: string[]): string {
 // Meses já fechados com fichas mais novas que o resumo do mês (ou sem resumo).
 export function pendentes(hoje = new Date()): string[] {
   const atual = anoMes(hoje);
-  const lista: string[] = [];
-  if (!existsSync(HIST)) return lista;
-  for (const ano of readdirSync(HIST).filter((n) => /^\d{4}$/.test(n)).sort()) {
-    for (const mes of readdirSync(join(HIST, ano)).filter((n) => /^\d{2}$/.test(n)).sort()) {
-      const ym = `${ano}-${mes}`;
+  // Ficha mais nova de cada mês, somando todos os projetos.
+  const maisNova = new Map<string, number>();
+  for (const proj of pastasProjetos()) {
+    const sdir = join(proj, "sessoes");
+    if (!existsSync(sdir)) continue;
+    for (const ym of readdirSync(sdir).filter((n) => /^\d{4}-\d{2}$/.test(n))) {
       if (ym >= atual) continue;
-      const fichas = arquivosRecursivos(join(HIST, ano, mes), ".json");
-      if (!fichas.length) continue;
-      const resumo = join(HIST, ano, mes, "resumo.md");
-      const maisNova = Math.max(...fichas.map((f) => statSync(f).mtimeMs));
-      if (!existsSync(resumo) || statSync(resumo).mtimeMs < maisNova) lista.push(ym);
+      for (const f of arquivosRecursivos(join(sdir, ym), ".json")) {
+        maisNova.set(ym, Math.max(maisNova.get(ym) ?? 0, statSync(f).mtimeMs));
+      }
     }
+  }
+  const lista: string[] = [];
+  for (const [ym, mtime] of [...maisNova.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const resumo = join(RELATORIOS, ...ym.split("-"), "resumo.md");
+    if (!existsSync(resumo) || statSync(resumo).mtimeMs < mtime) lista.push(ym);
   }
   return lista;
 }
@@ -657,23 +681,32 @@ function hook(): void {
   }
   arquivar();
   if (data.hook_event_name !== "SessionStart") return;
+  const avisos: string[] = [];
+  // Pasta de logs do projeto da sessão: o Claude não precisa adivinhar o nome.
+  const raiz: string | undefined = process.env.CLAUDE_PROJECT_DIR || data.cwd;
+  const logs = raiz ? pastaLogs(raiz) : null;
+  if (logs) avisos.push(`Logs de auditoria deste projeto (ver rules/auditoria.md): ${logs}`);
   const meses = pendentes();
   const hoje = dia(new Date());
   const estado = lerEstado();
-  if (!meses.length || estado.ultimo_aviso === hoje) return;
-  estado.ultimo_aviso = hoje;
-  salvar(ESTADO, `${JSON.stringify(estado, null, 2)}\n`);
-  const additionalContext =
-    `Histórico de sessões: ${meses.length === 1 ? "o mês" : "os meses"} ${meses.join(", ")} ` +
-    `já ${meses.length === 1 ? "fechou" : "fecharam"} e ${meses.length === 1 ? "tem" : "têm"} sessões sem relatório atualizado. ` +
-    `Em uma frase, no início da sua primeira resposta, ofereça ao usuário rodar /relatorio ${meses[0]}.`;
+  if (meses.length && estado.ultimo_aviso !== hoje) {
+    estado.ultimo_aviso = hoje;
+    salvar(ESTADO, `${JSON.stringify(estado, null, 2)}\n`);
+    avisos.push(
+      `Histórico de sessões: ${meses.length === 1 ? "o mês" : "os meses"} ${meses.join(", ")} ` +
+        `já ${meses.length === 1 ? "fechou" : "fecharam"} e ${meses.length === 1 ? "tem" : "têm"} sessões sem relatório atualizado. ` +
+        `Em uma frase, no início da sua primeira resposta, ofereça ao usuário rodar /relatorio ${meses[0]}.`,
+    );
+  }
+  if (!avisos.length) return;
+  const additionalContext = avisos.join("\n");
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } }));
 }
 
 function main(): void {
   const [cmd, ...resto] = process.argv.slice(2);
   const mes = cmd === "mes" ? lerMes(resto) : null;
-  if (cmd === "arquivar") console.log(`${arquivar()} conversa(s) arquivada(s) em ${HIST}`);
+  if (cmd === "arquivar") console.log(`${arquivar()} conversa(s) arquivada(s) em ${AUDIT_DIR}`);
   else if (mes) console.log(digestMes(mes.ym, mes.resto));
   else if (cmd === "buscar") console.log(buscar(resto));
   else if (cmd === "pendentes") console.log(pendentes().join("\n") || "nenhum");

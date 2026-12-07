@@ -24,7 +24,7 @@ git log --oneline -5
 
 ## 2. Agrupar em commits atômicos
 
-Leia o diff (`git diff`, `git diff --staged` e o conteúdo dos arquivos novos) e separe as mudanças por tarefa: **um commit = uma tarefa**. Mudanças não relacionadas nunca vão no mesmo commit. Se a sessão tem log em `.claude/logs/`, use o pedido e as rodadas dele para nomear as tarefas.
+Leia o diff (`git diff`, `git diff --staged` e o conteúdo dos arquivos novos) e separe as mudanças por tarefa: **um commit = uma tarefa**. Mudanças não relacionadas nunca vão no mesmo commit. Se a sessão tem log em `~/.claude/audit/<projeto>/logs/` (a pasta que o hook de SessionStart informou), use o pedido e as rodadas dele para nomear as tarefas.
 
 Não commite, e avise no relatório:
 - arquivos com cara de segredo: `.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, tokens ou chaves visíveis no diff;

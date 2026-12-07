@@ -1,6 +1,6 @@
 // Stop hook global: se a sessão editou arquivos do projeto e nenhum log em
-// <projeto>/.claude/logs/ tem "session: <id>", pede ao Claude para escrever o log
-// antes de encerrar. Ver ~/.claude/rules/auditoria.md.
+// <claude>/audit/<projeto>/logs/ tem "session: <id>", pede ao Claude para escrever
+// o log antes de encerrar. Ver ~/.claude/rules/auditoria.md.
 //
 // Só usa a biblioteca padrão do Node. Não dispara:
 // - em sessões abertas no próprio home;
@@ -10,6 +10,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pastaLogs } from "./audit-dir.mjs";
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 // Este arquivo fica em <claude>/hooks/; o template e a pasta de config vêm daí.
@@ -82,7 +83,7 @@ function main(): void {
   if (root === norm(homedir())) return;
   if (existsSync(join(root, ".claude", "audit-off"))) return;
 
-  const logsDir = join(root, ".claude", "logs");
+  const logsDir = pastaLogs(root)!;
   const excluded = [join(root, ".claude"), norm(CLAUDE_DIR)];
   const edits = editedFiles(transcript, root, excluded);
   if (edits.size === 0 || hasLog(logsDir, sessionId)) return;

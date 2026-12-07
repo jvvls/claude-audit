@@ -1,13 +1,13 @@
 ---
 name: revisar-logs
-description: Use when the user wants to review Claude's session logs in <project>/.claude/logs/ ("revisar logs", "o que você errou", "promover lição", "/revisar-logs") — lists pending logs, surfaces mistakes and wrong diagnoses, and promotes human-approved lessons.
+description: Use when the user wants to review Claude's session logs in ~/.claude/audit/<project>/logs/ ("revisar logs", "o que você errou", "promover lição", "/revisar-logs") — lists pending logs, surfaces mistakes and wrong diagnoses, and promotes human-approved lessons.
 ---
 
 # Revisar logs de sessão
 
 This skill helps a human review what Claude did. The human decides. Your job is to summarize honestly and make the decision easy, not to judge your own work.
 
-Logs live in `<project>/.claude/logs/*.md`, inside each project. There is no central folder: for logs of other projects, ask the user for the project path or search with `find ~ -path '*/.claude/logs/*.md' -not -path '*/node_modules/*'`. Lessons live in `~/.claude/rules/licoes.md` (every project) and `<project>/.claude/rules/licoes.md` (one project).
+Logs live in one central folder, `~/.claude/audit/<project>/logs/*.md`. `~/.claude/audit/projetos.json` maps each `<project>` folder name to the project's path; the current project's folder is the one the SessionStart hook named. For all projects, search `~/.claude/audit/*/logs/`. Logs in the old place (`<project>/.claude/logs/`) are leftovers: don't review them unless the user asks. Lessons live in `~/.claude/rules/licoes.md` (every project) and `<project>/.claude/rules/licoes.md` (one project).
 
 ## Procedure
 

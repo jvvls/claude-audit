@@ -4,12 +4,12 @@ Every task that changes files or diagnoses something leaves a log for human revi
 
 ## Logs
 
-- **Where:** `<project>/.claude/logs/AAAA-MM-DD-<slug>.md`, where `<project>` is the folder the session started in. Copy the structure from `~/.claude/templates/session-log.md`. One task = one file; a later session on the same task updates that file and adds its own `session:` line.
+- **Where:** `~/.claude/audit/<project>/logs/AAAA-MM-DD-<slug>.md`, a central folder outside the repositories. `<project>` is the name of the folder the session started in (`_home` for the home folder); `~/.claude/audit/projetos.json` maps each name to its path, and a second project with the same name becomes `<parent>-<name>`. The SessionStart hook states the exact folder for the current project: use that path, don't guess the name. Copy the structure from `~/.claude/templates/session-log.md`. One task = one file; a later session on the same task updates that file and adds its own `session:` line.
 - **Session id:** put `session: <id>` in the frontmatter. If you don't know the id, write the log anyway: the Stop hook tells you the id to add.
 - **When:** during the task, not only at the end. Hypotheses go in when they appear, discarded ones included. Decisions go in with their source. Record honestly where you were wrong or corrected.
 - **Review field:** leave `revisao: pendente`; only a human changes it.
-- **Before starting a task,** read the logs in `<project>/.claude/logs/` whose slug matches the feature. Don't read the whole folder.
-- A Stop hook blocks the end of a turn when the session edited files in the project and no log carries its session id. It doesn't see edits made through Bash, so the rule above still applies to them. A project opts out with an empty file at `.claude/audit-off`.
+- **Before starting a task,** read the logs in that project's `~/.claude/audit/<project>/logs/` whose slug matches the feature. Don't read the whole folder.
+- A Stop hook blocks the end of a turn when the session edited files in the project and no log carries its session id. It doesn't see edits made through Bash, so the rule above still applies to them. A project opts out with an empty file at `<project>/.claude/audit-off` (this file stays in the project). Logs in the old place, `<project>/.claude/logs/`, are no longer read by the hooks or `/relatorio`.
 
 ## Lessons
 
