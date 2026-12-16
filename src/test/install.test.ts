@@ -40,6 +40,7 @@ test("instala, é idempotente e preserva o que é do usuário", () => {
   cli(dir);
   for (const f of ["rules/como-trabalhar.md", "rules/auditoria.md", "rules/licoes.md", "templates/session-log.md",
     "hooks/check-session-log.mjs", "hooks/claude-notify.mjs", "hooks/historico.mjs", "hooks/audit-dir.mjs",
+    "hooks/fallback-sonnet.mjs",
     "hooks/exportar.mjs", "skills/exportar/SKILL.md", "skills/revisar-logs/SKILL.md",
     "skills/relatorio/SKILL.md", "skills/push/SKILL.md"]) {
     assert.ok(existsSync(join(dir, f)), f);
@@ -50,8 +51,10 @@ test("instala, é idempotente e preserva o que é do usuário", () => {
 
   const settings = settingsOf(dir);
   const stop = settings.hooks.Stop.flatMap((e: any) => e.hooks.map((h: any) => h.command));
-  assert.equal(stop.length, 2);
+  assert.equal(stop.length, 3);
   assert.ok(stop.includes("meu-hook"));
+  assert.ok(stop.some((c: string) => c.includes("fallback-sonnet.mjs")));
+  assert.ok(settings.hooks.StopFailure[0].hooks[0].command.includes("fallback-sonnet.mjs"));
   assert.equal(settings.attribution.commit, "");
   for (const ev of ["SessionStart", "SessionEnd"]) {
     assert.ok(settings.hooks[ev][0].hooks[0].command.includes("historico.mjs"), ev);
@@ -405,6 +408,7 @@ test("desinstala só o que é do pacote", () => {
 
   assert.ok(!existsSync(join(dir, "hooks", "check-session-log.mjs")));
   assert.ok(!existsSync(join(dir, "hooks", "historico.mjs")));
+  assert.ok(!existsSync(join(dir, "hooks", "fallback-sonnet.mjs")));
   assert.ok(!existsSync(join(dir, "skills", "relatorio", "SKILL.md")));
   assert.equal(readFileSync(join(dir, "audit", "relatorios", "2020", "01", "resumo.md"), "utf8"), "meu histórico");
   assert.ok(!existsSync(join(dir, "rules", "auditoria.md")));

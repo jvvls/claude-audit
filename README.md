@@ -15,7 +15,7 @@ Funciona em Linux, macOS e Windows (testado no CI nos três). Só requer Node �
 
 - copia para `~/.claude/` (ou `$CLAUDE_CONFIG_DIR`) as regras, o template de log, os hooks e as skills `/revisar-logs`, `/relatorio` e `/push`, com backup `.bak-<data>` do que for sobrescrito (`rules/licoes.md` nunca é sobrescrito);
 - adiciona ao `~/.claude/CLAUDE.md` um bloco de commits entre marcadores `claude-audit`;
-- registra no `settings.json` o hook de log e o de histórico, e desliga o trailer `Co-Authored-By`;
+- registra no `settings.json` o hook de log, o de histórico e o do fallback Opus → Sonnet, e desliga o trailer `Co-Authored-By`;
 - pergunta se ativa a notificação de desktop (desativada por padrão; usa `notify-send` no Linux, `osascript` no macOS, toast do PowerShell no Windows);
 - pergunta se instala os plugins recomendados.
 
@@ -34,6 +34,7 @@ Funciona em Linux, macOS e Windows (testado no CI nos três). Só requer Node �
 | `check-session-log.mjs` | `hooks/` (Stop) | Bloqueia o fim do turno se a sessão editou arquivos do projeto e não há log com o `session:` dela |
 | `claude-notify.mjs` | `hooks/` (Stop e Notification, opcional) | Notifica ao terminar (exceto com subagents ainda rodando) e ao pedir input |
 | `historico.mjs` | `hooks/` (SessionStart e SessionEnd) | Guarda cada conversa como ficha (com custo estimado) em `audit/<projeto>/sessoes/AAAA-MM/` antes que o Claude Code a apague (30 dias); avisa de mês fechado sem relatório; no início da sessão, informa a pasta de logs do projeto |
+| `fallback-sonnet.mjs` | `hooks/` (StopFailure e Stop) | Se o Opus for barrado pelo guardrail `reasoning_extraction`, refaz a tarefa numa sessão Sonnet independente, valida e audita (ver [Fallback Opus → Sonnet](#fallback-opus--sonnet)) |
 | `exportar.mjs` + `exportar` | `hooks/` e `skills/` | `/exportar`: copia o que este pacote não instala para levar a outro computador, e restaura |
 | `audit-dir.mjs` | `hooks/` (módulo) | Resolve a pasta de logs `audit/<projeto>/logs/` e mantém o mapa `audit/projetos.json`; usado pelos dois hooks acima |
 | `revisar-logs` | `skills/` | Revisão humana dos logs e promoção de lições |
@@ -63,6 +64,52 @@ O `/insights` nativo sobrescreve o relatório anterior, analisa só parte das se
 O script também roda à mão: `node ~/.claude/hooks/historico.mjs arquivar | mes <mês> [ano] [pastas...] | buscar <termos...> | pendentes`.
 
 Logs ficam numa pasta central, `~/.claude/audit/<projeto>/logs/`, fora dos repositórios: não vão para o git e acompanham o `~/.claude` num backup ou numa troca de máquina. `<projeto>` é o nome da pasta onde a sessão começou (`_home` para a home). `~/.claude/audit/projetos.json` liga cada nome ao caminho do projeto; um segundo projeto com o mesmo nome vira `<pai>-<nome>`. Ao trocar de máquina com outro caminho de home, ajuste os caminhos nesse arquivo. Logs no local antigo (`<projeto>/.claude/logs/`) não são mais lidos; para migrar, copie cada pasta para `~/.claude/audit/<projeto>/logs/` e registre o projeto no `projetos.json`.
+
+## Fallback Opus → Sonnet
+
+Quando o Opus responde `API Error: Opus 5.5's safeguards flagged this message` com `Details: [reasoning_extraction]`, a sessão para. Este hook refaz a tarefa sozinho numa sessão Sonnet, sem depender de o modelo bloqueado fazer algo (não é uma instrução no `CLAUDE.md`). Vem instalado por padrão.
+
+```
+Detector ──► Orquestrador ──► claude -p (Sonnet) ──► Validador ──► Auditoria
+(hook)       (processo         sessão nova, mesmo      git + testes   audit/fallback/
+              destacado)       diretório, hooks off                   AAAA-MM.jsonl
+```
+
+- **Detector** (`StopFailure` e `Stop`, o mesmo script). Só lê o transcript: a recusa fica gravada ali como `stop_reason: "refusal"` com `stop_details.category: "reasoning_extraction"`, e precisa ser a última resposta do assistente. Qualquer outro erro (rede, autenticação, limite, permissão, outras categorias de recusa) é ignorado sem registro. Lê só o fim do arquivo, porque o `Stop` dispara a cada turno.
+- **Orquestrador.** Lançado destacado, para o hook retornar na hora. Recupera **só o texto que você digitou** nas últimas 3 mensagens (nunca respostas, raciocínio ou resultados de ferramenta), tira segredos (chaves `sk-`, tokens GitHub/AWS/Slack, JWT, `Bearer`, `NOME_SECRETO=valor`, credenciais em URL, chaves privadas) e chama `claude -p --model sonnet` com a instrução fixa, o diretório do projeto e essas mensagens, pelo stdin.
+- **Permissões.** O Sonnet herda a config do projeto/usuário: não recebe `--permission-mode` nem `--dangerously-skip-permissions`. Ações que pediriam aprovação falham (ninguém para aprovar) e a execução sai como `partial` ou `failed`.
+- **Validador.** Compara `git status` (com hash do conteúdo) antes e depois, e os HEADs se o Sonnet commitou: lista arquivos criados, modificados e apagados, ignorando sujeira que já existia. Se houve mudança e há `scripts.test` no `package.json`, roda `npm test`. Código de saída 0 não basta: `completed` exige mudanças detectadas e testes sem falha; sem mudanças ou com teste quebrado é `partial`; saída ≠ 0, timeout ou erro ao iniciar é `failed`.
+- **Proteções.** Uma trava atômica por sessão (`audit/fallback/locks/<session_id>.lock`) permite no máximo um fallback por execução original, mesmo com `Stop` e `StopFailure` disparando juntos. O Sonnet filho roda com `CLAUDE_AUDIT_FALLBACK=1` e `disableAllHooks`, então não aciona outro fallback. Prompt não recuperável, transcript ausente ou `cwd` inválido: não executa nada e registra `task_unrecoverable`. Timeout de 30 min.
+- **Configuração** (variáveis de ambiente): `CLAUDE_AUDIT_FALLBACK_MODEL` (padrão `sonnet`), `CLAUDE_AUDIT_FALLBACK_TIMEOUT_MS`, `CLAUDE_AUDIT_FALLBACK_CLAUDE` (caminho do executável).
+- **Desinstalar.** `npx github:jvvls/claude-audit uninstall` remove o hook (e os do `settings.json`). Os logs em `audit/fallback/` ficam. Para desligar só o fallback, apague as duas entradas `fallback-sonnet.mjs` (`Stop` e `StopFailure`) do `settings.json`.
+
+### Limitações da API de hooks
+
+- **Não se sabe se o `StopFailure` dispara na recusa de guardrail.** A documentação lista os tipos `rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`, `server_error`, `max_output_tokens`, `unknown` etc., sem recusa. Por isso o mesmo detector está no `Stop` também, e a decisão sai do transcript, não do payload. Se nenhum dos dois disparar, o fallback não roda (e nada o simula); a alternativa seria um wrapper externo que vigie o transcript.
+- O `Stop` não traz o erro nem o prompt; o `StopFailure` ignora a saída do hook. Por isso a recuperação do prompt vem do transcript e a nova sessão é um processo externo.
+- Não há como "continuar" a sessão bloqueada com outro modelo: a sessão Sonnet é nova e sem o histórico, de propósito (o histórico é o que foi barrado). Trabalho já feito pelo Opus só chega a ela via `git status`/`git diff`.
+- O `completed` do validador é uma heurística (mudanças + testes), não uma prova de que a tarefa foi atendida; tarefas só de leitura saem `partial`. Os testes não são comparados com um baseline: um teste que já falhava antes marca `partial`.
+- Fora de repositório git as alterações não são verificáveis (`partial`, `not_a_git_repo`). Só há validação de testes para projetos com `scripts.test` no `package.json`.
+- A sessão original fica parada no erro enquanto o Sonnet trabalha no mesmo diretório; evite editar o projeto nesse intervalo.
+
+### Exemplo de log
+
+`~/.claude/audit/fallback/2026-12.jsonl`, um JSON por linha (aqui quebrado para leitura):
+
+```json
+{"ts":"2026-12-16T14:50:37.978Z","fallback_id":"d6181438-…","original_session_id":"49f7902f-…",
+ "original_model":"claude-opus-5-5","error_type":"reasoning_extraction","trigger":"StopFailure:transcript",
+ "cwd":"C:/…/projeto","event":"started","fallback_model":"sonnet","prompts_recovered":3,"prompt_chars":1480,"redactions":1}
+{"ts":"2026-12-16T14:53:02.114Z","fallback_id":"d6181438-…","original_session_id":"49f7902f-…",
+ "original_model":"claude-opus-5-5","error_type":"reasoning_extraction","trigger":"StopFailure:transcript",
+ "event":"finished","fallback_model":"sonnet","duration_ms":144136,"status":"completed",
+ "reason":"changes_and_tests_passed","sonnet_exit_code":0,"sonnet_session_id":"…","sonnet_cost_usd":0.41,
+ "files":{"created":["src/novo.ts"],"modified":["src/a.ts"],"deleted":[]},
+ "diff_stat":" src/a.ts | 12 ++--\n …","tests":{"status":"passed","command":"npm test","exit":0}}
+{"ts":"…","event":"skipped","status":"skipped","reason":"duplicate: já houve fallback para esta sessão", …}
+```
+
+Eventos: `started`, `finished` (com `status` e `reason`) e `skipped` (duplicado ou tarefa não recuperável). Todo texto passa pelo filtro de segredos antes de ser gravado.
 
 ## Levar para outro computador
 

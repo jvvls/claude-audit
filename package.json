@@ -16,7 +16,7 @@
     "build": "tsc",
     "prepare": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "tsc && node --test dist/test/install.test.js"
+    "test": "tsc && node --test dist/test/install.test.js dist/test/fallback.test.js"
   },
   "engines": {
     "node": ">=20"

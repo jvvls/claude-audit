@@ -15,7 +15,7 @@ const MARK_END = "<!-- claude-audit:end -->";
 const WIN = process.platform === "win32";
 // Hooks de versões anteriores, removidos ao reinstalar ou desinstalar.
 const LEGACY = ["hooks/check-session-log.py", "hooks/claude-notify.py", "hooks/claude-stop-notify.sh"];
-const HOOK_SCRIPTS = ["check-session-log", "claude-notify", "claude-stop-notify", "historico"];
+const HOOK_SCRIPTS = ["check-session-log", "claude-notify", "claude-stop-notify", "historico", "fallback-sonnet"];
 
 const args = process.argv.slice(2);
 const dirFlag = args.indexOf("--dir");
@@ -57,6 +57,8 @@ const FILES: { src: string; dest: string; keep?: boolean }[] = [
   { src: "dist/hooks/check-session-log.js", dest: "hooks/check-session-log.mjs" },
   { src: "dist/hooks/claude-notify.js", dest: "hooks/claude-notify.mjs" },
   { src: "dist/hooks/historico.js", dest: "hooks/historico.mjs" },
+  // Fallback automático Opus → Sonnet no erro de guardrail reasoning_extraction.
+  { src: "dist/hooks/fallback-sonnet.js", dest: "hooks/fallback-sonnet.mjs" },
   // Módulo comum dos dois hooks acima: pasta de logs em audit/<projeto>/logs/.
   { src: "dist/hooks/audit-dir.mjs", dest: "hooks/audit-dir.mjs" },
   // Exporta e restaura o que este instalador não cobre (skill /exportar).
@@ -272,6 +274,11 @@ async function install(): Promise<void> {
     // Fichas das conversas antes que o Claude Code as apague (30 dias).
     addHook(s, "SessionStart", hook("historico.mjs"), 60);
     addHook(s, "SessionEnd", hook("historico.mjs"), 60);
+    // Detector do fallback Sonnet. Não se sabe se o StopFailure dispara na recusa de
+    // guardrail (a doc não lista), então o Stop também confere o transcript; a trava
+    // por sessão impede dois fallbacks.
+    addHook(s, "StopFailure", hook("fallback-sonnet.mjs"), 15);
+    addHook(s, "Stop", hook("fallback-sonnet.mjs"), 15);
     if (notify) {
       addHook(s, "Stop", `${hook("claude-notify.mjs")} stop`, 10);
       addHook(s, "Notification", `${hook("claude-notify.mjs")} input`, 10);
