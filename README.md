@@ -86,9 +86,12 @@ O instalador oferece instalar cada um; para fazer à mão:
 # GSD — fluxo de fases (discuss → plan → execute → verify) com commits atômicos
 npx get-shit-done-cc@latest --claude --global
 
-# claude-mem — memória persistente entre sessões
+# claude-mem — memória persistente entre sessões (precisa do Bun; sem ele os hooks falham
+# com "Executable not found in $PATH: claude-mem". O instalador instala o Bun se faltar)
+npm install -g bun
 claude plugin marketplace add thedotmack/claude-mem
 claude plugin install claude-mem@thedotmack
+npx claude-mem install
 
 # context-mode — mantém saídas grandes fora da janela de contexto
 claude plugin marketplace add mksglu/context-mode

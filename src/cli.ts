@@ -191,7 +191,17 @@ function writeSettings(change: (s: Settings) => void, label: string): void {
   console.log(`  ${label}`);
 }
 
-const PLUGINS: { name: string; why: string; cmds: string[][] }[] = [
+// needs: programa que o plugin exige; se faltar, o instalador roda `install` antes.
+// Sem o Bun o claude-mem não monta o executável `claude-mem` e todos os hooks dele
+// falham com "Executable not found in $PATH".
+type Plugin = {
+  name: string;
+  why: string;
+  needs?: { cmd: string; install: string[] };
+  cmds: string[][];
+};
+
+const PLUGINS: Plugin[] = [
   {
     name: "GSD (get-shit-done)",
     why: "fluxo de fases: discuss → plan → execute → verify",
@@ -200,9 +210,12 @@ const PLUGINS: { name: string; why: string; cmds: string[][] }[] = [
   {
     name: "claude-mem",
     why: "memória persistente entre sessões",
+    needs: { cmd: "bun", install: ["npm", "install", "-g", "bun"] },
     cmds: [
       ["claude", "plugin", "marketplace", "add", "thedotmack/claude-mem"],
       ["claude", "plugin", "install", "claude-mem@thedotmack"],
+      // Monta o launcher `claude-mem` (usa o Bun); é o conserto que o próprio plugin indica.
+      ["npx", "claude-mem", "install"],
     ],
   },
   {
@@ -218,6 +231,15 @@ const PLUGINS: { name: string; why: string; cmds: string[][] }[] = [
 async function installPlugins(): Promise<void> {
   for (const p of PLUGINS) {
     if (!(await ask(`Instalar ${p.name} (${p.why})?`, false))) continue;
+    if (p.needs && !has(p.needs.cmd)) {
+      const [icmd, ...irest] = p.needs.install;
+      const line = p.needs.install.join(" ");
+      console.log(`  '${p.needs.cmd}' é necessário para ${p.name} e não foi encontrado.`);
+      if (!has(icmd) || run(icmd, irest, true).status !== 0 || !has(p.needs.cmd)) {
+        console.log(`  ! não consegui instalar '${p.needs.cmd}' (${line}); instale à mão, abra um terminal novo e rode o instalador de novo.`);
+        continue;
+      }
+    }
     for (const [cmd, ...rest] of p.cmds) {
       const line = [cmd, ...rest].join(" ");
       if (!has(cmd)) {
