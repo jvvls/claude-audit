@@ -42,7 +42,7 @@ test("instala, é idempotente e preserva o que é do usuário", () => {
     "hooks/check-session-log.mjs", "hooks/claude-notify.mjs", "hooks/historico.mjs", "hooks/audit-dir.mjs",
     "hooks/fallback-sonnet.mjs",
     "hooks/exportar.mjs", "skills/exportar/SKILL.md", "skills/revisar-logs/SKILL.md",
-    "skills/relatorio/SKILL.md", "skills/push/SKILL.md"]) {
+    "skills/relatorio/SKILL.md", "skills/push/SKILL.md", "agents/audit-logger.md"]) {
     assert.ok(existsSync(join(dir, f)), f);
   }
   const claudeMd = readFileSync(join(dir, "CLAUDE.md"), "utf8");
@@ -85,6 +85,7 @@ test("hook de log bloqueia sem log e libera com log da sessão", () => {
   const out = JSON.parse(blocked.stdout);
   assert.equal(out.decision, "block");
   assert.ok(out.reason.includes(join(dir, "templates", "session-log.md")));
+  assert.ok(out.reason.includes("audit-logger"), out.reason);
   // O log vai para a pasta central, com o nome da pasta do projeto.
   const nome = basename(proj);
   assert.ok(out.reason.includes(logsDe(dir, nome)), out.reason);

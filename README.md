@@ -13,7 +13,7 @@ Para fixar uma versão, use uma tag ou commit: `npx github:jvvls/claude-audit#v0
 
 Funciona em Linux, macOS e Windows (testado no CI nos três). Só requer Node ≥ 20; instalador e hooks são TypeScript compilado, sem outras dependências. O instalador:
 
-- copia para `~/.claude/` (ou `$CLAUDE_CONFIG_DIR`) as regras, o template de log, os hooks e as skills `/revisar-logs`, `/relatorio` e `/push`, com backup `.bak-<data>` do que for sobrescrito (`rules/licoes.md` nunca é sobrescrito);
+- copia para `~/.claude/` (ou `$CLAUDE_CONFIG_DIR`) as regras, o template de log, o agente `audit-logger`, os hooks e as skills `/revisar-logs`, `/relatorio` e `/push`, com backup `.bak-<data>` do que for sobrescrito (`rules/licoes.md` nunca é sobrescrito);
 - adiciona ao `~/.claude/CLAUDE.md` um bloco de commits entre marcadores `claude-audit`;
 - registra no `settings.json` o hook de log, o de histórico e o do fallback Opus → Sonnet, e desliga o trailer `Co-Authored-By`;
 - pergunta se ativa a notificação de desktop (desativada por padrão; usa `notify-send` no Linux, `osascript` no macOS, toast do PowerShell no Windows);
@@ -31,7 +31,8 @@ Funciona em Linux, macOS e Windows (testado no CI nos três). Só requer Node �
 | `auditoria.md` | `rules/` | Onde e quando escrever o log de sessão; ciclo log → revisão → lição |
 | `licoes.md` | `rules/` | Lições globais aprovadas por humano (começa com L1–L2) |
 | `session-log.md` | `templates/` | Estrutura do log: hipóteses, decisões com fonte, correções, validação |
-| `check-session-log.mjs` | `hooks/` (Stop) | Bloqueia o fim do turno se a sessão editou arquivos do projeto e não há log com o `session:` dela |
+| `audit-logger.md` | `agents/` | Agente Sonnet que grava o log de sessão: o Claude principal passa os fatos, o agente cria ou atualiza o arquivo |
+| `check-session-log.mjs` | `hooks/` (Stop) | Bloqueia o fim do turno se a sessão editou arquivos do projeto e não há log com o `session:` dela; pede o log pelo `audit-logger` |
 | `claude-notify.mjs` | `hooks/` (Stop e Notification, opcional) | Notifica ao terminar (exceto com subagents ainda rodando) e ao pedir input |
 | `historico.mjs` | `hooks/` (SessionStart e SessionEnd) | Guarda cada conversa como ficha (com custo estimado) em `audit/<projeto>/sessoes/AAAA-MM/` antes que o Claude Code a apague (30 dias); avisa de mês fechado sem relatório; no início da sessão, informa a pasta de logs do projeto |
 | `fallback-sonnet.mjs` | `hooks/` (StopFailure e Stop) | Se o Opus for barrado pelo guardrail `reasoning_extraction`, refaz a tarefa numa sessão Sonnet independente, valida e audita (ver [Fallback Opus → Sonnet](#fallback-opus--sonnet)) |

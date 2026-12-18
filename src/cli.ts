@@ -54,6 +54,8 @@ const FILES: { src: string; dest: string; keep?: boolean }[] = [
   { src: "assets/rules/auditoria.md", dest: "rules/auditoria.md" },
   { src: "assets/rules/licoes.md", dest: "rules/licoes.md", keep: true },
   { src: "assets/templates/session-log.md", dest: "templates/session-log.md" },
+  // Agente Sonnet que grava os logs de sessão (ver rules/auditoria.md).
+  { src: "assets/agents/audit-logger.md", dest: "agents/audit-logger.md" },
   { src: "dist/hooks/check-session-log.js", dest: "hooks/check-session-log.mjs" },
   { src: "dist/hooks/claude-notify.js", dest: "hooks/claude-notify.mjs" },
   { src: "dist/hooks/historico.js", dest: "hooks/historico.mjs" },

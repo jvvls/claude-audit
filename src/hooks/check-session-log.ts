@@ -90,10 +90,12 @@ function main(): void {
 
   const reason =
     `Esta sessão editou ${edits.size} arquivo(s) do projeto e ainda não há log de sessão. ` +
-    `Antes de encerrar, crie ou atualize um log em ${join(logsDir, "AAAA-MM-DD-<slug>.md")} ` +
+    `Antes de encerrar, lance o agente audit-logger (Agent tool, subagent_type: "audit-logger", Sonnet) ` +
+    `para criar ou atualizar um log em ${join(logsDir, "AAAA-MM-DD-<slug>.md")} ` +
     `seguindo ${join(CLAUDE_DIR, "templates", "session-log.md")}, com \`session: ${sessionId}\` ` +
-    "no frontmatter. Se a tarefa ainda não terminou, registre o estado atual e marque " +
-    "status: em-andamento.";
+    "no frontmatter; passe a ele os fatos da tarefa por seção do template. Se a tarefa ainda " +
+    "não terminou, registre o estado atual e marque status: em-andamento. Só escreva o log " +
+    "você mesmo se o agente não estiver disponível.";
   console.log(JSON.stringify({ decision: "block", reason }));
 }
 
